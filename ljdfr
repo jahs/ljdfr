@@ -1,0 +1,196 @@
+#!/usr/bin/env luajit
+-- ljdfr: Touch Bar daemon in LuaJIT.
+--
+-- Layers:
+--   core/     pure Lua (Lua 5.1/LuaJIT and 5.5): cli, app, runtime, touch,
+--             guru, topaz, keycodes
+--   themes/   behaviour: base, text, tui, apple, omarchy, amigaos13, tte
+--   adapters/linux/  LuaJIT and Linux: themehost, devices, appletbdrm,
+--             input, strip, drm, evdev, uinput, sys, png, imgcache, log
+--
+--   ljdfr [-v|-vv] [--theme NAME|DIR] [--card PATH] [--touch PATH]
+--         [--dim S] [--off S] [--no-adaptive] [--cache DIR]
+--         [--pixel-shift|--no-pixel-shift] [--double-fn MS]
+--   ljdfr --probe            report card, connector, digitizer and exit
+--   ljdfr --listen [-v|-vv]  log touches only; no display, no keys
+--   ljdfr --render OUT.ppm [--fn] [--tap X] [--at S] [--theme NAME|DIR]
+--                            draw the theme into a file; no devices
+--   ljdfr --decode PNG [--cache DIR]
+--                            decode one PNG into the image cache (the
+--                            daemon runs this as a child on a miss)
+
+-- Run in the interpreter: ljdfr is ~99.9% idle and USB-bound during animations,
+-- so disabling JIT saves ~300-450 kB private RAM and allows W^X hardening
+-- (MemoryDenyWriteExecute=yes). Tight GC pacing avoids an oversized startup heap.
+if jit then jit.off() end
+collectgarbage("setpause", 105)
+collectgarbage("setstepmul", 400)
+
+local ffi = require("ffi")
+ffi.cdef[[ char *realpath(const char *path, char *resolved); void free(void *p); ]]
+local script_path = arg[0]
+do
+  local rp = ffi.C.realpath(script_path, nil)
+  if rp ~= nil then script_path = ffi.string(rp); ffi.C.free(rp) end
+end
+local dir = script_path:match("^(.*)/[^/]*$") or "."
+package.path = dir .. "/?.lua;" .. dir .. "/adapters/linux/?.lua;" .. package.path
+
+local sys = require("sys")
+local log = require("log")
+
+local function die(fmt, ...) log.log(fmt, ...); os.exit(1) end
+
+-- Scope startup-only locals and modules inside a block so they become
+-- collectable before the steady-state daemon loop begins.
+local app, dev, inp
+do
+  local App = require("core.app")
+  local cli = require("core.cli")
+  local config, msg, code = cli.parse(arg, dir .. "/themes")
+  package.loaded["core.cli"] = nil
+  if not config then
+    io.stderr:write((code == 0 and "" or "ljdfr: ") .. msg)
+    os.exit(code)
+  end
+  ---@cast config ljdfr.Config
+  local host = config.host
+  -- Fds the service manager passed, taken first: they are made
+  -- close-on-exec before any child (the PNG decoder) is started.
+  host.fds = sys.listen_fds()
+  for name, fd in pairs(host.fds) do
+    if name ~= "uinput" and name ~= "backlight" then
+      log.log("passed fd %d (%s): not one ljdfr uses; closing it", fd, name)
+      sys.C.close(fd)
+      host.fds[name] = nil
+    end
+  end
+
+  -- --decode: the image cache's child (imgcache.use_child below): decode one
+  -- PNG into the cache and exit.
+  local imgcache = require("imgcache")
+  if config.mode == "decode" then
+    local path, err = imgcache.build(config.decode, host.cache or imgcache.default_dir())
+    if not path then die("%s", tostring(err)) end
+    os.exit(0)
+  end
+  -- Everything else decodes cache misses in a child (this file, --decode),
+  -- so this process never loads the PNG decoder or keeps what decoding cost.
+  local interpreter = sys.readlink("/proc/self/exe") or "luajit"
+  imgcache.use_child(function(png, cache)
+    return { interpreter, "-joff", script_path, "--decode", png, "--cache", cache }
+  end)
+
+  -- Diagnostics: devices only, no app.
+  if config.mode == "probe" or config.mode == "listen" then
+    local diag = require("diag")
+    local ok, err = (config.mode == "probe" and diag.probe or diag.listen)(host)
+    if not ok then die("%s", tostring(err)) end
+    os.exit(0)
+  end
+
+  -- The theme first: a theme that does not load stops here, before any
+  -- device is touched.
+  local themehost = require("themehost")
+  local themes = themehost.new(host.themes, host.cache)
+  local err
+  app, err = App.new(config.app, themes)
+  if not app then die("%s", tostring(err)) end
+  ---@cast app ljdfr.App
+  local appletbdrm = require("appletbdrm")
+
+  -- --render: the app on an in-memory strip with the Touch Bar's layout and
+  -- keys and backlight that do nothing; start it, let --at seconds pass on a
+  -- simulated clock, tap, then write the strip to a file.
+  if config.mode == "render" then
+    local r = config.render
+    local strip = appletbdrm.headless(60, 2008)
+    local t = sys.now()
+    local ok
+    ok, err = app:start({
+      log = log.port, display = appletbdrm.display(strip, nil, themes.pixels),
+      keys = { send = function() end },
+      backlight = { level = 2, max = 2, set = function() end, panel = function() return nil end },
+    }, t, r.fn, false)
+    if not ok then die("%s", tostring(err)) end
+    if r.at then
+      local stop = t + r.at
+      while true do
+        local ms = app:next_wake(t)
+        if ms < 0 or t + ms / 1000 > stop then break end
+        t = t + ms / 1000
+        app:turn(t, function() end)
+        if app:next_wake(t) == 0 then die("theme wake did not advance at %.3f", t) end
+      end
+      t = stop
+    end
+    if r.tap then app:turn(t, function(a) a:touch("down", 0, r.tap) end) end
+    local f, ferr = io.open(r.out, "wb")
+    if not f then die("%s", tostring(ferr)) end
+    local wok, werr = f:write(strip:ppm())
+    local cok, cerr = f:close()
+    if not wok or not cok then die("%s: %s", r.out, tostring(werr or cerr)) end
+    log.log("rendered to %s", r.out)
+    os.exit(0)
+  end
+
+  -- The daemon: the Touch Bar's devices as the app's ports, and the loop.
+  local devices = require("devices")
+  local input = require("input")
+  dev, err = devices.open(host, themes.pixels)
+  if not dev then die("%s", tostring(err)) end
+  ---@cast dev ljdfr.LinuxDevices
+  host.fds = nil
+  inp, err = input.new(dev, host)
+  if not inp then dev:close(); die("%s", tostring(err)) end
+  ---@cast inp ljdfr.LinuxInput
+end
+---@cast app ljdfr.App
+---@cast dev ljdfr.LinuxDevices
+---@cast inp ljdfr.LinuxInput
+
+local ok, err = app:start({
+  log = log.port, display = dev.ports.display, keys = dev.ports.keys, backlight = dev.ports.backlight,
+}, sys.now(), dev.fn_held, dev.lid_closed)
+local crashed = false
+if ok then
+  -- Reclaim startup-only modules and temporary tables before entering the
+  -- steady-state loop.
+  package.loaded["core.keycodes"] = nil
+  package.loaded["imgcache"] = nil
+  package.loaded["themehost"] = nil
+  package.loaded["appletbdrm"] = nil
+  collectgarbage()
+  collectgarbage()
+  sys.C.malloc_trim(0)
+  inp.begin(app)
+  local run_ok, trace = xpcall(function()
+    repeat
+      inp.wait(app:next_wake(sys.now()))
+      inp.catch_up(app)   -- activity read late: a turn at its own time
+    until app:turn(sys.now(), inp.read) == "stop"
+  end, function(e) return debug.traceback(tostring(e), 2) end)
+  if run_ok then
+    app:stop()
+  else
+    crashed = true
+    local guru = require("core.guru")
+    local message = tostring(trace):match("^[^\n]*")
+    log.log("Guru Meditation #%s: %s", guru.number(message), tostring(trace))
+    pcall(app.stop, app)                              -- no key left held
+    local bl = dev.ports.backlight
+    pcall(bl.set, bl.max)
+    local shown, why = pcall(guru.run, dev.ports.display, inp.crash_wait, message)
+    if shown then
+      if why == "touch" then log.log("crash screen touched: exiting for a restart")
+      elseif why == "display" then log.log("crash screen: display failed, exiting")
+      else log.log("crash screen: stopped") end
+    else
+      log.log("crash screen failed: %s", tostring(why))
+    end
+  end
+end
+inp.close()
+dev:close()
+if crashed then os.exit(1) end
+if not ok then die("%s", tostring(err)) end

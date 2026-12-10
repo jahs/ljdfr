@@ -1,0 +1,10 @@
+# Generated from Apple's bridgeOS firmware, which is not redistributable:
+# rebuild with `python3 tools/mktheme_apple.py --download` (or `--ipsw FILE`).
+/themes/apple/
+
+# Python and editor leftovers
+__pycache__/
+*.pyc
+*~
+.*.tmp
+*.tmp.*

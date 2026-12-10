@@ -1,0 +1,73 @@
+# ljdfr, the Touch Bar daemon, as a service. Started by udev
+# (99-zz-touchbar-ljdfr.rules) when the Touch Bar's digitizer, card or
+# backlight appears; there is no [Install] section to enable.
+#
+# It never runs as root: a dynamic user in groups input (evdev) and video
+# (the card), with no capabilities. The two root-only files are opened by
+# the service manager and passed in (OpenFile=; ljdfr reads them with
+# sys.listen_fds). The card needs no capability: its first open becomes
+# DRM master, and SET_MASTER on that fd from the same process is allowed
+# (drm_master_check_perm).
+#
+# Installed by `make install`, which fills in @PREFIX@.
+
+[Unit]
+Description=ljdfr Touch Bar daemon
+Documentation=file://@PREFIX@/share/ljdfr/README.md
+# The card and the Touch Bar backlight (aliases from the udev rule): start
+# after both are there, stop when either goes. A USB reset re-creates the
+# backlight; the stop and the udev start that follows pass a new fd.
+After=dev-ljdfr_display.device dev-ljdfr_backlight.device
+BindsTo=dev-ljdfr_display.device dev-ljdfr_backlight.device
+Conflicts=tiny-dfr.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=exec
+SyslogIdentifier=ljdfr
+ExecStart=/usr/bin/env luajit -joff @PREFIX@/share/ljdfr/ljdfr
+Restart=always
+RestartSec=1
+
+DynamicUser=yes
+SupplementaryGroups=input video
+# The image cache: CACHE_DIRECTORY, read by imgcache.default_dir().
+CacheDirectory=ljdfr
+OpenFile=/dev/uinput:uinput
+OpenFile=/sys/class/backlight/appletb_backlight/brightness:backlight
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# Not PrivateDevices=: resume re-creates /dev/input nodes, which a private
+# /dev would not see.
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-input r
+# OpenFile= opens in the service's own process, after the device policy
+# applies, so the passed node must be allowed too.
+DeviceAllow=/dev/uinput rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateIPC=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+# -joff keeps LuaJIT in the interpreter with no RW->RX machine code mappings.
+MemoryDenyWriteExecute=yes
+MemoryMax=64M

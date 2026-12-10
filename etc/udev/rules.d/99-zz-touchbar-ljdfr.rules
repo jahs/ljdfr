@@ -1,0 +1,26 @@
+# Start ljdfr.service when the Touch Bar appears, and name its card and
+# backlight for the unit's BindsTo= (dev-ljdfr_display.device,
+# dev-ljdfr_backlight.device).
+#
+# This file must sort after tiny-dfr's 99-touchbar-tiny-dfr.rules: that
+# one sets SYSTEMD_WANTS and SYSTEMD_ALIAS on the same devices with `=`,
+# which would wipe what is added here if it ran later. Hence `99-zz-` and
+# `+=` throughout. With both installed, both services are wanted;
+# Conflicts= keeps one running, and the one not in use should be masked.
+#
+# Companion rules in this directory:
+#   72-touchbar-ljdfr-seat.rules     keep the card and touchpad on seat-touchbar
+#   99-zz-touchbar-ljdfr-mode.rules  switch 05ac:8302 from config 1 to 2 on add
+#
+# Only Intel T2 Macs (appletbdrm). Apple silicon (adp, display-pipe) is
+# left out until ljdfr's card match covers it.
+
+ACTION=="remove", GOTO="ljdfr_end"
+
+SUBSYSTEM=="input", ATTR{name}=="Apple Inc. Touch Bar Display Touchpad", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ljdfr.service"
+
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="appletbdrm", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/dev/ljdfr_display", ENV{SYSTEMD_WANTS}+="ljdfr.service"
+
+SUBSYSTEM=="backlight", KERNEL=="appletb_backlight", DRIVERS=="hid-appletb-bl", TAG+="systemd", ENV{SYSTEMD_ALIAS}+="/dev/ljdfr_backlight", ENV{SYSTEMD_WANTS}+="ljdfr.service"
+
+LABEL="ljdfr_end"

@@ -1,0 +1,10 @@
+# Switch the Intel T2 Touch Bar (05ac:8302) from firmware function-row
+# mode (USB configuration 1) to display mode (configuration 2) on add.
+# Going through 0 (unconfigured) lets the config 1 HID driver unbind
+# cleanly before config 2 enumerates appletbdrm and the touchpad.
+#
+# Kept in its own file so an admin can mask just this rule in
+# /etc/udev/rules.d (symlink to /dev/null) to stay in firmware mode at
+# boot while keeping the dev-ljdfr_* aliases in 99-zz-touchbar-ljdfr.rules.
+
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="8302", ATTR{bConfigurationValue}=="1", ATTR{bConfigurationValue}="0", ATTR{bConfigurationValue}="2"

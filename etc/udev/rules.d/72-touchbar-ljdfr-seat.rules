@@ -1,0 +1,17 @@
+# Keep the Touch Bar display card and touchpad off seat0 so the desktop
+# compositor and logind do not claim them as a normal monitor or
+# touchscreen.
+#
+# Runs at 72 (after systemd's 71-seat.rules and before 73-seat-late.rules)
+# so 73-seat-late.rules tags both the card and input nodes with
+# TAG+="seat-touchbar" and does not grant seat0 uaccess ACLs to the card.
+#
+# Kept in its own file so a compositor mode can override just this rule
+# in /run/udev/rules.d or /etc/udev/rules.d.
+
+ACTION=="remove", GOTO="ljdfr_seat_end"
+
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="appletbdrm", TAG-="master-of-seat", ENV{ID_SEAT}="seat-touchbar"
+SUBSYSTEM=="input", ATTR{name}=="Apple Inc. Touch Bar Display Touchpad", ENV{ID_SEAT}="seat-touchbar"
+
+LABEL="ljdfr_seat_end"

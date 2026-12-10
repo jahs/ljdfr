@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "LuaJIT",
+  "runtime.path": ["?.lua", "adapters/linux/?.lua"],
+  "workspace.library": ["types"],
+  "workspace.ignoreDir": ["captures", "tools"],
+  "workspace.checkThirdParty": false,
+  "diagnostics.severity": {
+    "param-type-mismatch": "Error",
+    "assign-type-mismatch": "Error",
+    "return-type-mismatch": "Error",
+    "missing-parameter": "Error",
+    "redundant-parameter": "Error",
+    "undefined-field": "Error",
+    "undefined-global": "Error",
+    "need-check-nil": "Warning"
+  }
+}
